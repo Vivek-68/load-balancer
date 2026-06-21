@@ -12,17 +12,18 @@ import (
 	"sync"
 	"syscall"
 	"time"
-
 	myhttp "github.com/vivek-68/load-balancer/pkg/http"
 )
 
 func handleHealth(req *myhttp.Request, resp *myhttp.Response) error {
+	resp.Protocol = "HTTP/1.1"
 	resp.StatusCode = 200
 	resp.StatusText = "OK"
 	return nil
 }
 
 func handleEcho(req *myhttp.Request, resp *myhttp.Response) error {
+	resp.Protocol = "HTTP/1.1"
 	resp.StatusCode = 200
 	resp.StatusText = "OK"
 	resp.Body = req.Body
@@ -63,6 +64,7 @@ func main() {
 			}
 		}
 	}()
+	rateLimiter := myhttp.NewRateLimiter(0.5,5)
 	for {
 		conn, err := listener.Accept()
 		if err != nil {
@@ -76,7 +78,7 @@ func main() {
 		go func(conn net.Conn) {
 			defer wg.Done()
 			conn.SetReadDeadline(time.Now().Add(time.Second * 5))
-			err := handleConnection(conn, router, proxyServer)
+			err := handleConnection(conn, router, proxyServer,rateLimiter)
 			if err != nil {
 				errCh <- err
 			}
@@ -86,8 +88,19 @@ func main() {
 	close(errCh)
 }
 
-func handleConnection(conn net.Conn, router *myhttp.Router, proxy *myhttp.Proxy) error {
+func handleConnection(conn net.Conn, router *myhttp.Router, proxy *myhttp.Proxy,rateLimiter *myhttp.RateLimiter) error {
 	defer conn.Close()
+	host,_,err := net.SplitHostPort(conn.RemoteAddr().String())
+	if err != nil{
+		return err
+	}
+	if !rateLimiter.Check(host){
+		resp := myhttp.NewResponse()
+		resp.StatusCode = 429
+		resp.StatusText = "Too many requests"
+		myhttp.WriteResponse(conn,resp)
+		return nil
+	}
 	log.Printf("New connection from %s\n", conn.RemoteAddr().String())
 	reader := bufio.NewReader(conn)
 	req, err := myhttp.ParseRequest(reader)
@@ -102,6 +115,7 @@ func handleConnection(conn net.Conn, router *myhttp.Router, proxy *myhttp.Proxy)
 	route := myhttp.Route{Method: req.Method, Path: req.Path}
 	h, ok := router.Lookup(route)
 	if !ok {
+		req.Headers["x-forwarded-for"] = append(req.Headers["x-forwarded-for"],host)
 		err = proxy.Handle(req, resp)
 		if err != nil {
 			resp.StatusCode = 502

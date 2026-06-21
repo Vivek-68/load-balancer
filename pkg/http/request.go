@@ -18,6 +18,7 @@ type Request struct {
 
 func NewRequest() *Request {
 	return &Request{
+		Protocol: "HTTP/1.1",
 		Headers: make(map[string][]string),
 	}
 }
